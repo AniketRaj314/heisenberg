@@ -1,6 +1,6 @@
 # Heisenberg
 
-Heisenberg is an AI-assisted weekly meal planner—because he was *the cook*. It generates a five-dinner starting draft every Friday, keeps rotation history in small JSON files, posts drafts to a dedicated Telegram group, and lets the household reshape the week conversationally.
+Heisenberg is an AI-assisted weekly meal planner-because he was *the cook*. It generates a five-dinner starting draft every Friday, keeps rotation history in small JSON files, posts drafts to a dedicated Telegram group, and lets the household reshape the week conversationally.
 
 ## What it does
 
@@ -66,8 +66,8 @@ The agent can save free-form context that does not belong in the structured dish
 menu, or preference schemas. Each memory is stored in `src/data/memories.json`
 with a free-form `content` field and a structured scope:
 
-- `household` — visible to both household members and authenticated MCP clients.
-- `person:<telegram-user-id>` — visible only when that Telegram user is speaking.
+- `household` - visible to both household members and authenticated MCP clients.
+- `person:<telegram-user-id>` - visible only when that Telegram user is speaking.
 
 Relevant accessible memories are retrieved automatically for each agent turn. The
 agent can also use `remember_context`, `search_context`, and `forget_context`.
@@ -96,13 +96,15 @@ Keep the token secret. If it is exposed, revoke it with BotFather and create a r
 
 ## Railway deployment
 
+See [the Serverless rollout and rollback guide](docs/serverless.md) before deploying.
+
 1. Create a Git repository in this folder and push it to a private GitHub repository.
 2. In [Railway](https://railway.com), create a project from that GitHub repository.
 3. Generate separate production secrets for `API_BEARER_TOKEN` and `MCP_BEARER_TOKEN` with `openssl rand -hex 32`.
-4. In the service’s **Variables**, add every value from `.env.example` except `PORT`, which Railway supplies. Store bearer tokens only as Railway secrets and in clients that need access.
+4. In the service’s **Variables**, set the required production values from `.env.example`. Railway supplies `PORT`. Use a separate bot token for development. Store bearer tokens only as Railway secrets and in clients that need access.
 5. Generate a domain for the service and verify `/health` returns HTTP 200 with `"status":"ok"`, the current package version, and healthy component states. Telegram may report `"disabled"` only in a deliberately bot-free environment.
 6. Railway deploys every push to the connected production branch.
-7. Mount a Railway Volume at `/app/src/data` so menus, preferences, dishes, memories, and conversations survive deployments.
+7. Before first boot, mount a populated Railway Volume at `/app/src/data` so menus, preferences, dishes, memories, and conversations survive deployments.
 8. Use `/backup` in Telegram periodically to download `dishes.json`, `menus.json`, `preferences.json`, and `meal_history.json`. Personal memories are intentionally excluded from the group-level backup.
 
 ### Persistence warning
@@ -144,17 +146,17 @@ Then verify `/health`, `/menu`, `/generate`, a natural-language menu change, `/c
 
 ## Project map
 
-- `index.js` — initializes storage, the shared API/MCP server, cron, and Telegram.
-- `public/` — public landing page, product simulation, and bot profile asset.
-- `src/db/store.js` — lowdb files and all storage helpers.
-- `src/db/seed.js` — first-run master dish seeding.
-- `src/scheduler/generator.js` — prompt execution, retries, and rule validation.
-- `src/scheduler/cron.js` — Friday 6:00 PM IST schedule.
-- `src/prompts/` — menu and conversation system prompts.
-- `src/mcp/tools.js` — shared tool definitions and implementations.
-- `src/mcp/server.js` — authenticated MCP HTTP transport mounted at `/mcp`.
-- `src/telegram/agent.js` — conversational tool-calling agent.
-- `src/telegram/bot.js` — Telegram commands, group restriction, and backups.
-- `src/telegram/format.js` — readable Telegram output.
-- `test/generator.test.js` — core date and validation checks.
-- `docs/agent-flexibility-audit.md` — agent/storage boundary review and follow-up roadmap.
+- `index.js` - initializes storage, the shared API/MCP server, cron, and Telegram.
+- `public/` - public landing page, product simulation, and bot profile asset.
+- `src/db/store.js` - lowdb files and all storage helpers.
+- `src/db/seed.js` - first-run master dish seeding.
+- `src/scheduler/generator.js` - prompt execution, retries, and rule validation.
+- `src/scheduler/cron.js` - Friday 6:00 PM IST schedule.
+- `src/prompts/` - menu and conversation system prompts.
+- `src/mcp/tools.js` - shared tool definitions and implementations.
+- `src/mcp/server.js` - authenticated MCP HTTP transport mounted at `/mcp`.
+- `src/telegram/agent.js` - conversational tool-calling agent.
+- `src/telegram/bot.js` - Telegram commands, group restriction, and backups.
+- `src/telegram/format.js` - readable Telegram output.
+- `test/generator.test.js` - core date and validation checks.
+- `docs/agent-flexibility-audit.md` - agent/storage boundary review and follow-up roadmap.

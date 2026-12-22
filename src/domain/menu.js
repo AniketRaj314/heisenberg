@@ -202,12 +202,13 @@ export function parseMenuDraft(menu) {
   return MenuDraftSchema.parse(menu);
 }
 
-export function normalizeGeneratedMenu(menu) {
+export function normalizeGeneratedMenu(menu, dishes = []) {
+  const chicken = new Set(dishes.filter(dish => dish.category === "chicken_main").map(dish => dish.name));
   if (!menu || !Array.isArray(menu.days)) return menu;
   return {
     ...menu,
     days: menu.days.map((entry) =>
-      entry?.slot_type === "chicken_main"
+      entry?.slot_type === "chicken_main" || chicken.has(entry?.main_dish)
         ? { ...entry, side_chicken: null }
         : entry
     )

@@ -3,7 +3,7 @@ import { WEEKDAYS } from "../domain/menu.js";
 export function formatMenu(menu) {
   if (!menu) return "No menu is available yet.";
   const lines = [
-    `🍽 Heisenberg menu — week of ${menu.week_start}`,
+    `🍽 Heisenberg menu - week of ${menu.week_start}`,
     `Status: ${menu.status}`,
     ""
   ];

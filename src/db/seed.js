@@ -30,12 +30,9 @@ const tags = {
 };
 
 export async function seedStore() {
-  const existingNames = new Set(
-    (await getDishes()).map((dish) => dish.name.toLowerCase())
-  );
+  if ((await getDishes()).length) return;
   for (const [category, names] of Object.entries(seedDishes)) {
     for (const name of names) {
-      if (existingNames.has(name.toLowerCase())) continue;
       await addDish({ name, category, tags: tags[name] ?? [] });
     }
   }

@@ -191,7 +191,7 @@ export function mountMcpServer(app, version) {
   app.use("/mcp", requireBearerToken(bearerToken, "heisenberg-mcp"));
   app.use(
     "/mcp",
-    rateLimitMiddleware(createRateLimiter({ limit: 30, windowMs: 60_000 }))
+    rateLimitMiddleware(createRateLimiter({ bucket: "mcp", limit: 30, windowMs: 60_000 }))
   );
   app.use("/mcp", express.json({ limit: "32kb" }));
   app.post("/mcp", async (request, response) => {
@@ -207,7 +207,7 @@ export function mountMcpServer(app, version) {
       await server.connect(transport);
       await transport.handleRequest(request, response, request.body);
     } catch (error) {
-      console.error("MCP request failed:", error);
+      console.error("MCP request failed");
       if (!response.headersSent) {
         response.status(500).json({
           jsonrpc: "2.0",

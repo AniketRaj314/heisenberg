@@ -21,6 +21,24 @@ export function validateRuntimeConfig(env = process.env) {
     }
   }
 
+  if (!["polling", "webhook"].includes(env.TELEGRAM_MODE ?? "polling")) {
+    errors.push("Invalid TELEGRAM_MODE");
+  }
+  if (!["internal", "external"].includes(env.SCHEDULER_MODE ?? "internal")) {
+    errors.push("Invalid SCHEDULER_MODE");
+  }
+  if (env.TELEGRAM_MODE === "webhook" &&
+      !/^[a-zA-Z0-9_-]{32,256}$/.test(env.TELEGRAM_WEBHOOK_SECRET ?? "")) {
+    errors.push("Invalid TELEGRAM_WEBHOOK_SECRET");
+  }
+  if (env.WEEKLY_SECRET || env.SCHEDULER_MODE === "external") {
+    if (!(env.WEEKLY_SECRET?.length >= 32) || Number(env.PORT) === 8081 ||
+        env.WEEKLY_SECRET === env.TELEGRAM_WEBHOOK_SECRET) errors.push("Invalid weekly endpoint configuration");
+  }
+  if (env.SCHEDULER_MODE === "external" && (env.TZ ?? "Asia/Kolkata") !== "Asia/Kolkata") {
+    errors.push("External schedule requires Asia/Kolkata");
+  }
+
   if (env.TELEGRAM_CHAT_ID && !/^-?\d+$/.test(env.TELEGRAM_CHAT_ID)) {
     errors.push("TELEGRAM_CHAT_ID must be numeric");
   }

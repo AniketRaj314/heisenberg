@@ -1,17 +1,28 @@
-export function createRateLimiter({ limit, windowMs }) {
+import { journal, persist } from "../db/journal.js";
+
+export function createRateLimiter({ limit, windowMs, bucket }) {
   const attempts = new Map();
 
   function consume(key) {
     const now = Date.now();
     const cutoff = now - windowMs;
-    const recent = (attempts.get(key) ?? []).filter((timestamp) => timestamp > cutoff);
+    const limits = bucket && journal()?.limits;
+    const id = bucket + ":" + key;
+    if (limits) {
+      for (const [name, record] of Object.entries(limits)) {
+        if (record.expires <= now) delete limits[name];
+      }
+    }
+    const recent = ((limits ? limits[id]?.times : attempts.get(key)) ?? []).filter((timestamp) => timestamp > cutoff);
     if (recent.length >= limit) {
       const retryAfterMs = recent[0] + windowMs - now;
-      attempts.set(key, recent);
       return { allowed: false, retryAfterMs };
     }
     recent.push(now);
-    attempts.set(key, recent);
+    if (limits) {
+      limits[id] = { times: recent, expires: now + windowMs };
+      persist();
+    } else attempts.set(key, recent);
     return { allowed: true, retryAfterMs: 0 };
   }
 

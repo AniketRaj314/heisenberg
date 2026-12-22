@@ -3,3 +3,6 @@
 node_modules/
 npm-debug.log*
 src/data/*.json
+
+src/data/*.next
+src/data/snapshots/

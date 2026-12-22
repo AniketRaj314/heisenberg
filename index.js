@@ -9,7 +9,8 @@ import { initStore } from "./src/db/store.js";
 import { seedStore } from "./src/db/seed.js";
 import { createHealthSnapshot } from "./src/health.js";
 import { mountMcpServer } from "./src/mcp/server.js";
-import { startScheduler } from "./src/scheduler/cron.js";
+import { mountWebhook } from "./src/telegram/inbox.js";
+import { createScheduler, schedulerApp } from "./src/scheduler/cron.js";
 import { startTelegramBot, stopTelegramBot } from "./src/telegram/bot.js";
 
 validateRuntimeConfig();
@@ -24,8 +25,13 @@ const components = {
   telegram: "starting",
   scheduler: "starting"
 };
-await initStore();
-await seedStore();
+try {
+  await initStore();
+  if (!process.env.RAILWAY_PROJECT_ID) await seedStore();
+} catch {
+  console.error("Storage unavailable. Check the mount, journal and data files.");
+  process.exit(1);
+}
 components.storage = "healthy";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -67,6 +73,12 @@ app.get("/health", (_request, response) =>
     })
   )
 );
+app.use(["/mcp", "/api", "/telegram/webhook"], (_req, res, next) => {
+  res.once("finish", () => {
+    if (res.statusCode < 300 && inbox) void scheduler.run();
+  });
+  next();
+});
 mountMcpServer(app, packageMetadata.version);
 components.mcp = "healthy";
 app.use("/api", requireBearerToken(apiBearerToken, "heisenberg-api"));
@@ -79,30 +91,43 @@ app.get("/api", (_request, response) => {
   });
 });
 
-const port = Number(process.env.PORT || 3000);
-const httpServer = app.listen(port, () => {
-  components.http = "healthy";
-  console.log(`Heisenberg API and MCP server listening on port ${port}.`);
-});
-
-const telegramBot = startTelegramBot({
+const scheduler = createScheduler();
+const inbox = startTelegramBot({
   onStatusChange(status) {
     components.telegram = status;
   }
 });
-if (!telegramBot) components.telegram = "disabled";
-const cronTask = await startScheduler();
-components.scheduler = "healthy";
+if (!inbox) components.telegram = "disabled";
+if (process.env.TELEGRAM_MODE === "webhook") {
+  mountWebhook(app, inbox, process.env.TELEGRAM_WEBHOOK_SECRET);
+}
+app.use((error, _req, res, _next) => {
+  res.sendStatus(error.status === 413 ? 413 : error.status === 400 ? 400 : 500);
+});
+const internal = process.env.WEEKLY_SECRET
+  ? schedulerApp(scheduler, process.env.WEEKLY_SECRET).listen(8081, "::")
+  : null;
+const port = Number(process.env.PORT || 3000);
+const httpServer = app.listen(port, () => {
+  components.http = "healthy";
+  console.log("Heisenberg API and MCP server listening.");
+});
 
 async function shutdown(signal) {
-  console.log(`Received ${signal}; shutting down.`);
+  if (components.http === "stopping") return;
   components.http = "stopping";
-  components.telegram = telegramBot ? "stopping" : "disabled";
+  components.telegram = inbox ? "stopping" : "disabled";
   components.scheduler = "stopping";
-  cronTask.stop();
+  const close = server => server && new Promise(resolve => server.close(resolve));
+  const deadline = setTimeout(() => process.exit(1), 25_000).unref();
   stopTelegramBot(signal);
-  httpServer.close();
+  await Promise.all([close(httpServer), close(internal), inbox?.stop(), scheduler.stop()]);
+  clearTimeout(deadline);
 }
 
 process.once("SIGINT", () => shutdown("SIGINT"));
 process.once("SIGTERM", () => shutdown("SIGTERM"));
+if (inbox) {
+  scheduler.start(process.env.SCHEDULER_MODE === "external");
+  components.scheduler = "healthy";
+} else components.scheduler = "disabled";

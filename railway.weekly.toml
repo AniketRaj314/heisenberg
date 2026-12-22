@@ -1,0 +1,8 @@
+[build]
+builder = "RAILPACK"
+watchPatterns = ["/src/scheduler/trigger.js", "/railway.weekly.toml", "/package*.json"]
+
+[deploy]
+startCommand = "node src/scheduler/trigger.js"
+cronSchedule = "30 12,13 * * 5"
+restartPolicyType = "NEVER"

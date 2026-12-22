@@ -1,4 +1,6 @@
-import { Input, Telegraf } from "telegraf";
+import { once, sendOnce } from "../db/journal.js";
+import { createInbox } from "./inbox.js";
+import { Context, Input, Telegraf } from "telegraf";
 import {
   confirmMenu,
   getDataFiles,
@@ -16,7 +18,8 @@ import { formatAgentResponse, formatDishes, formatMenu } from "./format.js";
 import { createRateLimiter } from "../security/rateLimit.js";
 
 let bot;
-const messageLimiter = createRateLimiter({ limit: 20, windowMs: 5 * 60_000 });
+let polling = false;
+const messageLimiter = createRateLimiter({ bucket: "telegram", limit: 20, windowMs: 5 * 60_000 });
 
 function allowedUser(ctx) {
   const configured = (process.env.TELEGRAM_ALLOWED_USER_IDS ?? "")
@@ -47,7 +50,7 @@ function linkedReplyOptions(ctx, options = {}) {
 }
 
 async function replyToMessage(ctx, text, options = {}) {
-  return ctx.reply(text, linkedReplyOptions(ctx, options));
+  return sendOnce(() => ctx.reply(text, linkedReplyOptions(ctx, options)));
 }
 
 async function sendLongMessage(ctx, text, options = {}) {
@@ -87,10 +90,12 @@ export function getTelegramBot() {
 }
 
 export async function sendMenuToTelegram(menu) {
-  if (!bot || !process.env.TELEGRAM_CHAT_ID) return;
-  await bot.telegram.sendMessage(process.env.TELEGRAM_CHAT_ID, formatMenu(menu), {
-    parse_mode: "Markdown"
-  });
+  if (!bot || !process.env.TELEGRAM_CHAT_ID) throw new Error("Telegram unavailable");
+  for (const chunk of formatMenu(menu).match(/[\s\S]{1,3900}(?=\n|$)|[\s\S]{1,3900}/g)) {
+    await sendOnce(() => bot.telegram.sendMessage(process.env.TELEGRAM_CHAT_ID, chunk, {
+      parse_mode: "Markdown"
+    }));
+  }
 }
 
 export function launchTelegramBotInBackground(
@@ -104,7 +109,7 @@ export function launchTelegramBotInBackground(
     })
     .catch((error) => {
       onStatusChange("failed");
-      console.error("Telegram bot failed to start:", error);
+      console.error("Telegram bot failed to start");
     });
   return botInstance;
 }
@@ -128,18 +133,17 @@ export function startTelegramBot({ onStatusChange = () => {} } = {}) {
 
   bot.command("generate", async (ctx) => {
     await replyToMessage(ctx, "Cooking up next week's draft…");
-    try {
-      const menu = await generateMenu();
-      await sendLongMessage(ctx, formatMenu(menu), { parse_mode: "Markdown" });
-      await replyToMessage(ctx, "Reply with changes, or use /confirm when it looks right.");
-    } catch (error) {
-      console.error("Menu generation failed:", error);
-      await replyToMessage(ctx, formatMenuGenerationFailure(error));
-    }
+    const result = await once("manual", async () => {
+      try { return { menu: await generateMenu() }; }
+      catch (error) { return { error: formatMenuGenerationFailure(error) }; }
+    });
+    if (result.error) return replyToMessage(ctx, result.error);
+    await sendLongMessage(ctx, formatMenu(result.menu), { parse_mode: "Markdown" });
+    await replyToMessage(ctx, "Reply with changes, or use /confirm when it looks right.");
   });
 
   bot.command("confirm", async (ctx) => {
-    const menu = await confirmMenu();
+    const menu = await once("confirm", () => confirmMenu());
     await replyToMessage(ctx, `✅ Menu for ${menu.week_start} is now active.`);
   });
 
@@ -176,10 +180,10 @@ export function startTelegramBot({ onStatusChange = () => {} } = {}) {
   bot.command("backup", async (ctx) => {
     const files = getDataFiles();
     for (const name of ["dishes", "menus", "preferences", "mealHistory"]) {
-      await ctx.replyWithDocument(Input.fromLocalFile(files[name]), {
+      await sendOnce(() => ctx.replyWithDocument(Input.fromLocalFile(files[name]), {
         ...linkedReplyOptions(ctx),
         caption: name === "mealHistory" ? "meal_history.json" : `${name}.json`
-      });
+      }));
     }
   });
 
@@ -210,11 +214,11 @@ export function startTelegramBot({ onStatusChange = () => {} } = {}) {
       return;
     }
     const actor = normalizeTelegramSender(ctx.from);
-    const removed = await executeTool(
+    const removed = await once("forget", () => executeTool(
       "forget_context",
       { memory_id: memoryId },
       { actor, source: "telegram-command" }
-    );
+    ));
     await replyToMessage(ctx, `Forgot: ${removed.content}`);
   });
 
@@ -223,15 +227,15 @@ export function startTelegramBot({ onStatusChange = () => {} } = {}) {
       ctx,
       [
         "Heisenberg commands:",
-        "/menu — show the current menu",
-        "/generate — generate next week's draft",
-        "/confirm — make the newest draft active",
-        "/dishes — list all dishes by category",
-        "/meals — show recently logged meals that were actually eaten",
-        "/memory — list shared and personal durable memories",
-        "/forget <memory-id> — delete an accessible memory",
-        "/backup — download the important JSON data files",
-        "/help — show this help",
+        "/menu - show the current menu",
+        "/generate - generate next week's draft",
+        "/confirm - make the newest draft active",
+        "/dishes - list all dishes by category",
+        "/meals - show recently logged meals that were actually eaten",
+        "/memory - list shared and personal durable memories",
+        "/forget <memory-id> - delete an accessible memory",
+        "/backup - download the important JSON data files",
+        "/help - show this help",
         "",
         "You can also message me naturally to change menus, dishes, preferences, memories, or actual meal history."
       ].join("\n")
@@ -241,35 +245,49 @@ export function startTelegramBot({ onStatusChange = () => {} } = {}) {
   bot.on("text", async (ctx) => {
     if (ctx.message.text.startsWith("/")) return;
     if (!shouldRespondToMessage(ctx.message, ctx.botInfo)) return;
-    const rate = messageLimiter.consume(String(ctx.from?.id ?? ctx.chat.id));
+    const rate = await once("rate", () => messageLimiter.consume(String(ctx.from?.id ?? ctx.chat.id)));
     if (!rate.allowed) {
       const minutes = Math.max(1, Math.ceil(rate.retryAfterMs / 60_000));
       await replyToMessage(
         ctx,
-        `Slow down, chef — try again in about ${minutes} minute(s).`
+        `Slow down, chef - try again in about ${minutes} minute(s).`
       );
       return;
     }
-    await ctx.sendChatAction("typing");
+    await ctx.sendChatAction("typing").catch(() => {});
     const userMessage =
       removeBotMention(ctx.message.text, ctx.botInfo?.username) || "Hello";
-    const response = await runAgent(userMessage, ctx.from);
+    const response = await once("agent", () => runAgent(userMessage, ctx.from));
     await sendAgentResponse(ctx, response);
   });
 
-  bot.catch(async (error, ctx) => {
-    console.error("Telegram update failed:", error);
-    if (ctx?.chat) {
-      await replyToMessage(
-        ctx,
-        "I hit an internal error. Please try again shortly."
-      ).catch(() => {});
+  const inbox = createInbox({
+    authorized: allowedChat,
+    async handle(update) {
+      bot.botInfo ??= await bot.telegram.getMe();
+      const ctx = new Context(update, bot.telegram, bot.botInfo);
+      await bot.middleware()(ctx, async () => {});
+    },
+    async failed(update) {
+      if (allowedChat(update.message)) {
+        await bot.telegram.sendMessage(update.message.chat.id,
+          "I couldn't finish that request. Please check the result before retrying.",
+          linkedReplyOptions(update));
+      }
     }
   });
-
-  return launchTelegramBotInBackground(bot, onStatusChange);
+  polling = process.env.TELEGRAM_MODE !== "webhook";
+  if (polling) {
+    // Let Telegraf advance the polling offset only after durable acceptance.
+    bot.handleUpdate = async update => {
+      if (inbox.accept(update) !== 200) throw new Error("Update unavailable");
+    };
+    launchTelegramBotInBackground(bot, onStatusChange);
+  } else onStatusChange("healthy");
+  inbox.resume();
+  return inbox;
 }
 
 export function stopTelegramBot(signal) {
-  if (bot) bot.stop(signal);
+  if (polling && bot?.polling) bot.stop(signal);
 }

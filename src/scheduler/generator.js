@@ -1,8 +1,10 @@
+import { once } from "../db/journal.js";
 import OpenAI from "openai";
 import {
   getDishes,
   getMealHistory,
   getMenus,
+  getMenuForWeek,
   getPreferences,
   searchContext,
   saveMenu
@@ -18,10 +20,11 @@ import { createRateLimiter } from "../security/rateLimit.js";
 export { MENU_DAYS, MENU_SLOTS, validateMenu } from "../domain/menu.js";
 
 const manualGenerationLimiter = createRateLimiter({
+  bucket: "manual",
   limit: 3,
   windowMs: 10 * 60_000
 });
-let generationInFlight = null;
+const generations = new Map();
 
 export class MenuGenerationError extends Error {
   constructor(errors, attempts) {
@@ -64,8 +67,8 @@ function dateInTimeZone(date = new Date(), timeZone = getTimeZone()) {
   );
 }
 
-export function getMonday(offsetWeeks = 0, from = new Date()) {
-  const date = dateInTimeZone(from);
+export function getMonday(offsetWeeks = 0, from = new Date(), timeZone = getTimeZone()) {
+  const date = dateInTimeZone(from, timeZone);
   const day = date.getUTCDay();
   const daysUntilMonday = day === 0 ? 1 : 8 - day;
   date.setUTCDate(date.getUTCDate() + daysUntilMonday + offsetWeeks * 7);
@@ -121,7 +124,7 @@ export async function generateCandidateWithRetries({
         `\nUse these exact server-computed eligible choices:\n${JSON.stringify(eligibility)}`
       : "";
     try {
-      menu = normalizeGeneratedMenu(await completionFn(prompt, correction));
+      menu = normalizeGeneratedMenu(await completionFn(prompt, correction), dishes);
       errors = validateMenu(menu, dishes, preferences, weekStart, recentMenus, {
         recentMeals
       });
@@ -227,7 +230,7 @@ async function generateMenuInternal({
     eligibility
   });
 
-  const menu = await generateCandidateWithRetries({
+  const menu = await once("candidate", () => generateCandidateWithRetries({
     prompt,
     dishes,
     preferences,
@@ -237,24 +240,33 @@ async function generateMenuInternal({
     weekStart,
     eligibility,
     completionFn
-  });
-  const saved = await saveMenu(menu);
+  }));
+  const saved = await once("save", () => saveMenu(menu));
   if (notify) await notify(saved);
   return saved;
 }
 
-export function generateMenu(options = {}) {
-  const { scheduled = false } = options;
-  if (generationInFlight) return generationInFlight;
-  if (!scheduled) {
-    const limit = manualGenerationLimiter.consume("manual-generation");
-    if (!limit.allowed) {
-      const minutes = Math.max(1, Math.ceil(limit.retryAfterMs / 60_000));
-      throw new Error(`Menu generation is rate-limited. Try again in about ${minutes} minute(s).`);
-    }
+export async function generateMenu(options = {}) {
+  const { scheduled = false, weekStart = getMonday() } = options;
+  // A concurrent manual generation satisfies the schedule, but a later
+  // explicit regeneration must still be allowed to replace the draft.
+  const running = generations.get(weekStart);
+  if (running) {
+    const result = await running;
+    return scheduled ? null : result;
   }
-  generationInFlight = generateMenuInternal(options).finally(() => {
-    generationInFlight = null;
-  });
-  return generationInFlight;
+  const work = (async () => {
+    if (scheduled) {
+      if (await getMenuForWeek(weekStart)) return null;
+    } else {
+      const limit = await once("manual-limit", () => manualGenerationLimiter.consume("manual-generation"));
+      if (!limit.allowed) {
+        const minutes = Math.max(1, Math.ceil(limit.retryAfterMs / 60_000));
+        throw new Error(`Menu generation is rate-limited. Try again in about ${minutes} minute(s).`);
+      }
+    }
+    return generateMenuInternal({ ...options, weekStart });
+  })();
+  generations.set(weekStart, work);
+  try { return await work; } finally { generations.delete(weekStart); }
 }

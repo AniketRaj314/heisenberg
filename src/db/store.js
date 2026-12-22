@@ -2,7 +2,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { JSONFilePreset } from "lowdb/node";
+import { Low } from "lowdb";
+import { existsSync, readFileSync } from "node:fs";
+import { atomicWrite, commitStore, openJournal } from "./journal.js";
+import { snapshot } from "./snapshot.js";
 import { z } from "zod";
 import {
   parseMenuDraft,
@@ -110,23 +113,53 @@ const MealHistoryQuerySchema = z.object({
   limit: z.number().int().min(1).max(100).default(30)
 }).strict();
 
+let pending;
 function withStoreLock(operation) {
-  const result = operationQueue.then(operation, operation);
-  operationQueue = result.then(
-    () => undefined,
-    () => undefined
-  );
+  const run = async () => {
+    pending = null;
+    try {
+      const result = await operation();
+      if (pending) commitStore(pending.name, pending.data, result);
+      return result;
+    } finally {
+      pending = null;
+    }
+  };
+  const result = operationQueue.then(run, run);
+  operationQueue = result.catch(() => {});
   return result;
 }
 
+export function weeklySnapshot(week) {
+  return withStoreLock(() => snapshot(DATA_DIR, files, week));
+}
+
+function readData(name) {
+  const value = JSON.parse(readFileSync(files[name], "utf8"));
+  const key = Object.keys(defaults[name])[0];
+  if (name === "preferences") parsePreferences(value?.preferences);
+  else if (!Array.isArray(value?.[key])) throw new Error("Invalid data file: " + name);
+  return value;
+}
+
 export async function initStore() {
+  const railway = process.env.NODE_ENV === "production" && process.env.RAILWAY_PROJECT_ID;
+  if (railway && (process.env.RAILWAY_VOLUME_MOUNT_PATH !== DATA_DIR ||
+      Object.values(files).some(file => !existsSync(file)))) {
+    throw new Error("Expected mounted production data is missing");
+  }
   await mkdir(DATA_DIR, { recursive: true });
-  await Promise.all(
-    Object.entries(files).map(async ([name, filename]) => {
-      dbs[name] = await JSONFilePreset(filename, defaults[name]);
-      await dbs[name].write();
-    })
-  );
+  openJournal(DATA_DIR, files);
+  for (const [name, file] of Object.entries(files)) {
+    if (!existsSync(file)) atomicWrite(file, JSON.stringify(defaults[name], null, 2));
+    dbs[name] = new Low({
+      read: async () => readData(name),
+      write: async (data) => {
+        if (pending) throw new Error("Only one file per store operation");
+        pending = { name, data };
+      }
+    }, readData(name));
+  }
   const menusDb = dbs.menus;
   let menusChanged = false;
   for (const menu of menusDb.data.menus) {
@@ -145,7 +178,7 @@ export async function initStore() {
       }
     }
   }
-  if (menusChanged) await menusDb.write();
+  if (menusChanged) await withStoreLock(() => menusDb.write());
   return dbs;
 }
 

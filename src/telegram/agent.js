@@ -1,3 +1,4 @@
+import { once } from "../db/journal.js";
 import OpenAI from "openai";
 import { WEEKDAYS } from "../domain/menu.js";
 import {
@@ -243,7 +244,7 @@ export async function runAgent(userMessage, telegramSender = {}) {
     process.env.OPENAI_MODEL ||
     "gpt-5.6-terra";
   for (let turn = 0; turn < 6; turn += 1) {
-    const completion = await client.chat.completions.create({
+    const completion = await once("turn-" + turn, () => client.chat.completions.create({
       model,
       messages,
       tools,
@@ -253,7 +254,7 @@ export async function runAgent(userMessage, telegramSender = {}) {
         process.env.OPENAI_AGENT_REASONING_EFFORT || "low"
       ),
       max_completion_tokens: 1800
-    });
+    }));
     const message = completion.choices[0]?.message;
     if (!message) throw new Error("The AI returned no response.");
     messages.push(message);
@@ -264,11 +265,11 @@ export async function runAgent(userMessage, telegramSender = {}) {
     for (const call of message.tool_calls) {
       try {
         const args = JSON.parse(call.function.arguments || "{}");
-        const result = await executeTool(
+        const result = await once("tool-" + turn + "-" + call.id, () => executeTool(
           call.function.name,
           args,
           { actor: currentSender, source: "telegram-agent", requestId: call.id }
-        );
+        ));
         const actionSummary = summarizeToolAction(call.function.name, args, result);
         if (actionSummary) completedActions.push(actionSummary);
         messages.push({
@@ -286,6 +287,6 @@ export async function runAgent(userMessage, telegramSender = {}) {
     }
   }
   if (!answer) throw new Error("The agent exceeded its tool-call limit.");
-  await saveConversation(userMessage, answer, currentSender);
+  await once("history", () => saveConversation(userMessage, answer, currentSender));
   return answer;
 }

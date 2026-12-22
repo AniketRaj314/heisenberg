@@ -48,7 +48,7 @@ GUARDRAILS:
 - No main dish may repeat within the week.
 - If Dosa Chutney or Sandwich appears, both must appear in the same week on adjacent scheduled days. Add a prep note explaining that their masala aloo is shared.
 - Each meal has exactly one substantial main dish. Never pair two main-category dishes.
-- Assign exactly one dry_chicken side on every day except chicken_main day.
+- Assign exactly one dry_chicken side only to non-chicken mains. For any chicken main, including a random slot, set side_chicken to null.
 - A chicken_main is complete on its own and must have side_chicken set to null.
 - Only a dry_chicken dish is valid in side_chicken; never use a sabzi, paneer_main, carb_heavy, or chicken_main as a side.
 - Use every eligible active dry_chicken side before repeating one. If repeats are necessary, distribute them as evenly as possible.
