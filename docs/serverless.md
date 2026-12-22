@@ -1,12 +1,18 @@
 # Production operations
 
 Use one writer on the mounted volume. The web app and weekly trigger share
-a repository, with separate config files. The weekly service uses
-`/railway.weekly.toml`, has no public domain, volume or health check, and
-runs `node src/scheduler/trigger.js`. Its only application variables are
+a repository, with separate deployments. Set the weekly service's cron schedule
+to `30 12,13 * * 5` and restart policy to Never in Railway. It has no public domain, volume or health check, and
+runs `node trigger.js`. Its only application variables are
 `WEEKLY_HOST` (the web service's private DNS name) and `WEEKLY_SECRET`
 (a reference to the same variable on the web service). The public app port
 and private port 8081 must be different.
+
+Deploy the weekly service independently after changes to `weekly/`.
+From this project linked to the correct production environment, run
+`railway up weekly --path-as-root --service heisenberg-weekly --detach`.
+Only upload that directory. Using the repository root would load the web
+app's start command and health check. The main app follows GitHub main.
 
 ## Cutover
 

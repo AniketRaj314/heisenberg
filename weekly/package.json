@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "name": "heisenberg-weekly",
+  "type": "module",
+  "scripts": { "start": "node trigger.js" },
+  "engines": { "node": "22.x" }
+}

@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import express from "express";
 import { createInbox, mountWebhook } from "../src/telegram/inbox.js";
 import { journal, once, persist, sendOnce } from "../src/db/journal.js";
-import { trigger } from "../src/scheduler/trigger.js";
+import { trigger } from "../weekly/trigger.js";
 import { validateRuntimeConfig } from "../src/config.js";
 import { normalizeGeneratedMenu } from "../src/domain/menu.js";
 import { createRateLimiter } from "../src/security/rateLimit.js";
@@ -129,14 +129,13 @@ test("FIFO worker accepts new messages during long processing and retries the he
   await box.stop();
 });
 
-test("Friday IST boundary, UTC rollover, Tuesday cutoff and cron expression", async () => {
+test("Friday IST boundary, UTC rollover and Tuesday cutoff", async () => {
   const target = s => getCatchUpWeekStart(new Date(s + "Z"), "Asia/Kolkata");
   assert.equal(target("2027-01-01T12:29:59"), null);
   for (const time of ["2027-01-01T12:30", "2027-01-03T18:30", "2027-01-05T18:29"]) {
     assert.equal(target(time), "2027-01-04");
   }
   assert.equal(target("2027-01-05T18:30"), null);
-  assert.match(await readFile("railway.weekly.toml", "utf8"), /30 12,13 \* \* 5/);
 });
 
 test("random chicken main loses its side without altering original or other days", () => {
@@ -202,4 +201,60 @@ test("private endpoint rejects unauthorized requests, trigger retries 502 and ex
   assert.equal(runs, 1);
   assert.equal(calls, 2);
   assert.throws(() => validateRuntimeConfig({ TELEGRAM_MODE: "webhook", SCHEDULER_MODE: "external" }));
+});
+
+test("real weekly generation shares a week lock with manual calls, with one save and one notice", async () => {
+  const { generateMenu } = await import("../src/scheduler/generator.js");
+  const weekStart = "2027-01-18";
+  const slots = [
+    ["Monday", "chicken_main", "Chicken A", null],
+    ["Tuesday", "carb_heavy", "Pasta", "Side A"],
+    ["Thursday", "paneer_main", "Paneer", "Side B"],
+    ["Friday", "sabzi", "Vegetables", "Side A"],
+    ["Saturday", "random", "Chicken B", "Side B"]
+  ];
+  for (const [, slot, name] of slots) await store.addDish({ name, category: slot === "random" ? "chicken_main" : slot });
+  for (const name of ["Side A", "Side B"]) await store.addDish({ name, category: "dry_chicken" });
+  let calls = 0, notifications = 0;
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  async function completionFn() {
+    calls++;
+    await blocked;
+    return {
+      week_start: weekStart,
+      days: slots.map(([day, slot_type, main_dish, side_chicken]) =>
+        ({ day, slot_type, main_dish, side_chicken, prep_notes: "", cook_notes: "" }))
+    };
+  }
+  const scheduler = createScheduler({
+    now: () => new Date("2027-01-15T12:30Z"),
+    generate: options => generateMenu({ ...options, completionFn }),
+    notify: async () => { notifications++; }
+  });
+  const first = scheduler.run();
+  await until(() => calls === 1);
+  const second = scheduler.run();
+  const manual = generateMenu({ weekStart, completionFn });
+  release();
+  const result = await manual;
+  assert.equal(await first, "complete");
+  assert.equal(await second, "complete");
+  assert.equal(result.days.at(-1).side_chicken, null);
+  await store.initStore();
+  assert.equal((await store.getMenuForWeek(weekStart)).id, result.id);
+  assert.equal((await store.getMenus()).length, 1);
+  assert.equal(calls, 1);
+  assert.equal(notifications, 1);
+});
+
+test("production cannot silently create a replacement volume", async () => {
+  const missing = path.join(dir, "missing");
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { initStore } from "./src/db/store.js";
+    await initStore();
+  `], { env: { NODE_ENV: "production", DATA_DIR: missing,
+    RAILWAY_VOLUME_MOUNT_PATH: missing, RAILWAY_PROJECT_ID: "test" } });
+  assert.equal(child.status, 1);
+  await assert.rejects(stat(missing), { code: "ENOENT" });
 });
